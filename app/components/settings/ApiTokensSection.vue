@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { Copy, KeyRound, Trash2 } from "lucide-vue-next";
+import { Copy, KeyRound, Plug, Trash2 } from "lucide-vue-next";
 import Badge from "~/components/ui/Badge.vue";
 import Button from "~/components/ui/Button.vue";
 import Dialog from "~/components/ui/Dialog.vue";
@@ -33,6 +33,7 @@ const tokenForm = ref({
 const freshToken = ref<string | null>(null);
 const freshTokenProjectKey = ref<string>("");
 const freshTokenScopes = ref<string[]>([]);
+const mcpOpen = ref(false);
 
 const projectById = computed(() => {
 	const map: Record<string, Project> = {};
@@ -49,14 +50,66 @@ const isCiToken = computed(() =>
 	freshTokenScopes.value.some((s) => s === "env:read" || s === "secrets:read"),
 );
 
+const origin = computed(() =>
+	typeof window !== "undefined" ? window.location.origin : "https://orbit.example.com",
+);
+
+// When a token was just created we can inline the real secret; otherwise show a
+// placeholder so the snippet stays copy-pasteable once the user pastes their token.
+const snippetToken = computed(() => freshToken.value ?? "orb_…");
+
 const mcpConfig = computed(() =>
 	JSON.stringify(
 		{
 			mcpServers: {
 				orbit: {
 					type: "http",
-					url: `${location.origin}/api/mcp`,
-					headers: { Authorization: `Bearer ${freshToken.value}` },
+					url: `${origin.value}/api/mcp`,
+					headers: { Authorization: `Bearer ${snippetToken.value}` },
+				},
+			},
+		},
+		null,
+		2,
+	),
+);
+
+const mcpCli = computed(
+	() =>
+		`claude mcp add --transport http orbit ${origin.value}/api/mcp \\\n  --header "Authorization: Bearer ${snippetToken.value}"`,
+);
+
+const mcpOpenCode = computed(() =>
+	JSON.stringify(
+		{
+			$schema: "https://opencode.ai/config.json",
+			mcp: {
+				servers: {
+					orbit: {
+						type: "remote",
+						url: `${origin.value}/api/mcp`,
+						oauth: false,
+						headers: { Authorization: `Bearer ${snippetToken.value}` },
+					},
+				},
+			},
+		},
+		null,
+		2,
+	),
+);
+
+const mcpStdio = computed(() =>
+	JSON.stringify(
+		{
+			mcpServers: {
+				orbit: {
+					command: "bun",
+					args: ["run", "server/mcp.ts"],
+					env: {
+						ORBIT_BASE_URL: origin.value,
+						ORBIT_API_TOKEN: snippetToken.value,
+					},
 				},
 			},
 		},
@@ -71,7 +124,7 @@ const actionSnippet = computed(() => {
 	return `- name: Load Orbit env
   uses: bitshiftdevs/orbit/action@v1
   with:
-    orbit-url: ${location.origin}
+    orbit-url: ${origin.value}
     token: \${{ secrets.ORBIT_TOKEN }}
     project: ${project}
     scope: production${wantsSecrets ? "" : "\n    include-secrets: false"}`;
@@ -83,7 +136,7 @@ const curlSnippet = computed(() => {
 		? "?include=secrets"
 		: "";
 	return `curl -H "Authorization: Bearer ${freshToken.value}" \\
-  "${location.origin}/api/projects/${project}/env/production/dotenv${include}"`;
+  "${origin.value}/api/projects/${project}/env/production/dotenv${include}"`;
 });
 
 async function loadTokens() {
@@ -169,10 +222,16 @@ onMounted(loadTokens);
 					Bearer tokens for CLI, CI, and MCP integrations. Prefix: <code class="mono">orb_</code>
 				</p>
 			</div>
-			<Button variant="primary" size="sm" @click="tokenOpen = true">
-				<KeyRound class="h-3.5 w-3.5" />
-				New token
-			</Button>
+			<div class="flex items-center gap-2">
+				<Button variant="outline" size="sm" @click="mcpOpen = true">
+					<Plug class="h-3.5 w-3.5" />
+					Use with MCP
+				</Button>
+				<Button variant="primary" size="sm" @click="tokenOpen = true">
+					<KeyRound class="h-3.5 w-3.5" />
+					New token
+				</Button>
+			</div>
 		</div>
 		<div class="divide-y divide-[var(--color-border)] -mx-2">
 			<div
@@ -313,10 +372,18 @@ onMounted(loadTokens);
 					</div>
 				</div>
 
-				<div v-else class="space-y-1.5">
-					<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
-						MCP configuration
-					</p>
+				<div class="space-y-1.5">
+					<div class="flex items-center justify-between">
+						<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
+							MCP configuration
+						</p>
+						<button
+							class="text-[11px] text-[var(--color-accent)] hover:underline"
+							@click="tokenOpen = false; mcpOpen = true"
+						>
+							All clients →
+						</button>
+					</div>
 					<p class="text-xs text-[var(--color-fg-muted)]">
 						Paste this into your AI tool's MCP settings (Claude Code, Cursor, etc.) to let it read and manage your Orbit projects directly.
 					</p>
@@ -356,6 +423,103 @@ onMounted(loadTokens);
 			>
 				Done
 			</Button>
+		</template>
+	</Dialog>
+
+	<Dialog v-model:open="mcpOpen" title="Use Orbit with MCP" width="620px">
+		<div class="p-5 space-y-4 text-sm">
+			<ol class="space-y-2 text-[var(--color-fg-muted)] list-decimal list-inside">
+				<li>
+					Create a token above — <code class="mono">read</code> + <code class="mono">write</code> cover projects, issues, sprints, files and search. Add <code class="mono">env:read</code> / <code class="mono">secrets:read</code> only if the assistant needs those.
+				</li>
+				<li>
+					Pick a client, copy the config and swap <code class="mono">orb_…</code> for your token. If you just created one, it's already filled in below.
+				</li>
+			</ol>
+
+			<div class="space-y-1.5">
+				<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
+					Claude Code
+				</p>
+				<div class="relative">
+					<pre class="mono text-xs p-3 pr-12 rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] overflow-x-auto whitespace-pre">{{ mcpCli }}</pre>
+					<Button
+						size="sm"
+						variant="outline"
+						class="absolute top-2 right-2"
+						@click="copy(mcpCli)"
+					>
+						<Copy class="h-3 w-3" />
+					</Button>
+				</div>
+			</div>
+
+			<div class="space-y-1.5">
+				<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
+					OpenCode
+				</p>
+				<p class="text-xs text-[var(--color-fg-muted)]">
+					Add to <code class="mono">opencode.jsonc</code> (project or <code class="mono">~/.config/opencode/</code>) — or run <code class="mono">opencode mcp add orbit --url {{ origin }}/api/mcp --header 'Authorization=Bearer …'</code>.
+				</p>
+				<div class="relative">
+					<pre class="mono text-xs p-3 pr-12 rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] overflow-x-auto">{{ mcpOpenCode }}</pre>
+					<Button
+						size="sm"
+						variant="outline"
+						class="absolute top-2 right-2"
+						@click="copy(mcpOpenCode)"
+					>
+						<Copy class="h-3 w-3" />
+					</Button>
+				</div>
+			</div>
+
+			<div class="space-y-1.5">
+				<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
+					JSON config
+				</p>
+				<p class="text-xs text-[var(--color-fg-muted)]">
+					Cursor: <code class="mono">~/.cursor/mcp.json</code> · VS Code: <code class="mono">.vscode/mcp.json</code> · Claude Desktop: use <code class="mono">mcp-remote</code> to bridge the HTTP endpoint.
+				</p>
+				<div class="relative">
+					<pre class="mono text-xs p-3 pr-12 rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] overflow-x-auto">{{ mcpConfig }}</pre>
+					<Button
+						size="sm"
+						variant="outline"
+						class="absolute top-2 right-2"
+						@click="copy(mcpConfig)"
+					>
+						<Copy class="h-3 w-3" />
+					</Button>
+				</div>
+			</div>
+
+			<div class="space-y-1.5">
+				<p class="text-[11px] uppercase tracking-wider text-[var(--color-fg-subtle)] font-semibold">
+					Local stdio server
+				</p>
+				<p class="text-xs text-[var(--color-fg-muted)]">
+					Runs <code class="mono">server/mcp.ts</code> from a checkout and proxies the REST API — use it for clients without HTTP transport.
+				</p>
+				<div class="relative">
+					<pre class="mono text-xs p-3 pr-12 rounded bg-[var(--color-bg-elevated)] border border-[var(--color-border)] overflow-x-auto">{{ mcpStdio }}</pre>
+					<Button
+						size="sm"
+						variant="outline"
+						class="absolute top-2 right-2"
+						@click="copy(mcpStdio)"
+					>
+						<Copy class="h-3 w-3" />
+					</Button>
+				</div>
+			</div>
+
+			<p class="text-[11px] text-[var(--color-fg-subtle)]">
+				Endpoint: <code class="mono">POST {{ origin }}/api/mcp</code> — bearer auth, stateless streamable HTTP.
+			</p>
+		</div>
+		<template #footer>
+			<Button variant="primary" @click="mcpOpen = false">Done</Button>
 		</template>
 	</Dialog>
 </template>
