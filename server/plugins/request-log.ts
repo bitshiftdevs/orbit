@@ -1,4 +1,4 @@
-// One log line per API request so Vercel's free Logs tab (or any log sink)
+// One log line per API request so the host's function logs (or any log sink)
 // can show which routes and clients generate traffic.
 export default defineNitroPlugin((nitroApp) => {
   const started = new WeakMap<object, number>();

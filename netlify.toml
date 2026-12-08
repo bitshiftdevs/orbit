@@ -1,0 +1,9 @@
+# :schema https://www.schemastore.org/netlify.json
+
+
+[build]
+  command = "bun run db:migrate && bun run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "26"
