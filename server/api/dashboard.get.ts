@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, ne } from "drizzle-orm";
 import { getDb } from "../db/client";
 import { User, issues, projects, projectMembers, users } from "../db/schema";
 import { requireAuth } from "../middleware/auth";
@@ -20,9 +20,11 @@ export default defineEventHandler(async (event) => {
 
   if (projectIds.length === 0) return { assigned: [] };
 
+  // Dashboard list doesn't render the (potentially large) description body.
+  const { description: _description, ...issueCols } = getTableColumns(issues);
   const rows = await db
     .select({
-      issue: issues,
+      issue: issueCols,
       projectKey: projects.key,
       assignee: {
         id: users.id,

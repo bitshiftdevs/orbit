@@ -104,22 +104,31 @@ const flat = computed(() => {
 });
 
 let searchAbort: AbortController | null = null;
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
 async function runSearch(val: string) {
+	searchAbort?.abort();
 	if (!val.trim()) {
 		results.value = { projects: [], issues: [], members: [], secrets: [] };
 		return;
 	}
-	searchAbort?.abort();
-	searchAbort = new AbortController();
+	const ctrl = new AbortController();
+	searchAbort = ctrl;
 	try {
-		results.value = await api.get<SearchResults>(
-			`/search?q=${encodeURIComponent(val)}`,
+		const res = await api.get<SearchResults>(
+			`/search?q=${encodeURIComponent(val.trim())}`,
+			{ signal: ctrl.signal },
 		);
+		if (ctrl.signal.aborted) return;
+		results.value = res;
 		activeIndex.value = 0;
 	} catch {}
 }
 
-watch(q, (v) => runSearch(v));
+watch(q, (v) => {
+	if (searchTimer) clearTimeout(searchTimer);
+	if (!v.trim()) return void runSearch(v);
+	searchTimer = setTimeout(() => runSearch(v), 250);
+});
 watch(
 	() => props.open,
 	async (v) => {

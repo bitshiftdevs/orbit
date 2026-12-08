@@ -8,6 +8,29 @@ import type { User } from "../db/schema";
 
 export const API_TOKEN_PREFIX = "orb_";
 
+// Per-instance fixed-window limiter: stops a looping script from burning
+// function time. Best effort only (state is not shared across instances).
+const RATE_LIMIT = 120;
+const RATE_WINDOW_MS = 60_000;
+const rateBuckets = new Map<string, { start: number; count: number }>();
+
+function enforceTokenRateLimit(tokenId: string) {
+  const now = Date.now();
+  let b = rateBuckets.get(tokenId);
+  if (!b || now - b.start > RATE_WINDOW_MS) {
+    b = { start: now, count: 0 };
+    rateBuckets.set(tokenId, b);
+    if (rateBuckets.size > 1000) {
+      for (const [k, v] of rateBuckets) {
+        if (now - v.start > RATE_WINDOW_MS) rateBuckets.delete(k);
+      }
+    }
+  }
+  if (++b.count > RATE_LIMIT) {
+    throw createError({ statusCode: 429, statusMessage: "rate limit exceeded" });
+  }
+}
+
 export async function currentUser(event: H3Event) {
   const db = getDb();
 
@@ -32,11 +55,15 @@ export async function currentUser(event: H3Event) {
         )
         .limit(1);
       if (row) {
-        // Fire-and-forget last-used bump.
-        db.update(apiTokens)
-          .set({ lastUsedAt: new Date() })
-          .where(eq(apiTokens.id, row.token.id))
-          .catch(() => {});
+        enforceTokenRateLimit(row.token.id);
+        // Fire-and-forget last-used bump, at most once a minute per token.
+        const last = row.token.lastUsedAt?.getTime() ?? 0;
+        if (Date.now() - last > 60_000) {
+          db.update(apiTokens)
+            .set({ lastUsedAt: new Date() })
+            .where(eq(apiTokens.id, row.token.id))
+            .catch(() => {});
+        }
         event.context.apiToken = {
           id: row.token.id,
           projectId: row.token.projectId,
@@ -78,6 +105,9 @@ export function ensureTokenProject(event: H3Event, projectId: string): void {
 }
 
 export async function requireAuth(event: H3Event): Promise<void> {
+  // The global middleware already resolved the user; avoid a second DB lookup.
+  const existing = event.context.user as User | null | undefined;
+  if (existing) return;
   const user = await currentUser(event);
   if (!user)
     throw createError({ statusCode: 401, statusMessage: "unauthenticated" });
@@ -124,12 +154,21 @@ export function createApiTokenSecret(): string {
 // Convenience wrappers for server utilities that already have a user in scope.
 
 export default defineEventHandler(async (event) => {
+  // Only API routes need auth; skip the DB lookup for everything else and for
+  // requests without credentials.
+  const path = event.path ?? "";
+  if (!path.startsWith("/api/") || !getHeader(event, "authorization")) {
+    event.context.user = null;
+    return;
+  }
   event.context.user = await currentUser(event);
 });
 
 export type AuthContext = { user: User };
 
 export async function authenticateOrThrow(event: H3Event): Promise<User> {
+  const existing = event.context.user as User | null | undefined;
+  if (existing) return existing;
   const user = await currentUser(event);
   if (!user)
     throw createError({ statusCode: 401, statusMessage: "unauthenticated" });

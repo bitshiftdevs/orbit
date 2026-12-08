@@ -49,8 +49,7 @@ export const useProjects = defineStore("projects", () => {
 		return project;
 	}
 
-	async function get(idOrKey: string) {
-		return api.get<{
+	type ProjectDetail = {
 			project: Project;
 			members: Array<
 				Pick<
@@ -58,12 +57,27 @@ export const useProjects = defineStore("projects", () => {
 					"id" | "name" | "handle" | "email" | "avatarUrl" | "accentColor" | "role"
 				> & { joinedAt: string }
 			>;
-		}>(`/projects/${idOrKey}`);
+		};
+	const TTL_MS = 30_000;
+	const detailCache = new Map<string, { at: number; data: ProjectDetail }>();
+
+	async function get(idOrKey: string, { force }: { force?: boolean } = {}) {
+		const k = idOrKey.toUpperCase();
+		const hit = detailCache.get(k);
+		if (!force && hit && Date.now() - hit.at < TTL_MS) return hit.data;
+		const data = await api.get<ProjectDetail>(`/projects/${idOrKey}`);
+		detailCache.set(k, { at: Date.now(), data });
+		return data;
+	}
+
+	function invalidate(idOrKey?: string) {
+		if (idOrKey) detailCache.delete(idOrKey.toUpperCase());
+		else detailCache.clear();
 	}
 
 	const active = computed(() => (key: string) =>
 		items.value.find((p) => p.key === key.toUpperCase()) ?? null,
 	);
 
-	return { items, loading, loaded, load, ensureLoaded, create, get, active };
+	return { items, loading, loaded, load, ensureLoaded, create, get, invalidate, active };
 });

@@ -53,6 +53,7 @@ async function save() {
 			},
 		);
 		project.value = updated;
+		store.invalidate();
 		const idx = store.items.findIndex((p) => p.id === updated.id);
 		if (idx >= 0) store.items[idx] = updated;
 		notify("Project updated", "success");

@@ -103,8 +103,10 @@ export function clearCurrentAuth() {
 }
 
 export const api = {
-  get: <T = unknown>(p: string, { force }: { force?: boolean } = {}) =>
-    request<T>(p, force ? { cache: "reload" } : {}),
+  get: <T = unknown>(
+    p: string,
+    { force, signal }: { force?: boolean; signal?: AbortSignal } = {},
+  ) => request<T>(p, { ...(force ? { cache: "reload" as const } : {}), signal }),
   post: <T = unknown>(p: string, body?: unknown) =>
     request<T>(p, {
       method: "POST",
